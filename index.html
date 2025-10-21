@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>T Level Providers — Click Radius Finder (LIVE)</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
+<style>
+  html,body {height:100%; margin:0}
+  #map {position:absolute; inset:0 0 0 360px}
+  #panel {
+    position:absolute; inset:0 auto 0 0; width:360px; background:#fff; border-right:1px solid #e5e7eb;
+    font:14px/1.35 system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial; color:#111827; padding:14px; overflow:auto;
+  }
+  h1{font-size:16px; margin:0 0 8px 0}
+  .row{margin:10px 0}
+  .row label{display:block; font-weight:600; margin-bottom:6px}
+  .btn{padding:8px 10px; border-radius:8px; background:#111827; color:#fff; border:0; cursor:pointer}
+  .btn.secondary{background:#fff; color:#111; border:1px solid #e5e7eb}
+  .pill{display:inline-block; padding:2px 6px; border:1px solid #e5e7eb; border-radius:999px; margin:2px; font-size:12px}
+  .small{font-size:12px; color:#6b7280}
+  .count{font-weight:700; font-size:18px}
+  .stamp{position:absolute; bottom:12px; right:12px; left:auto; background:rgba(255,255,255,.92); padding:4px 8px; border-radius:6px; font-size:12px; box-shadow:0 2px 6px rgba(0,0,0,.12)}
+  .popup-table { margin-top: 6px; font-size: 90%; border-collapse: collapse; }
+  .popup-table td { padding: 2px 6px 2px 0; vertical-align: top; }
+  .popup-table td.key { color: #666; }
+  .hint{background:#f9fafb; border:1px dashed #e5e7eb; padding:8px; border-radius:8px; font-size:12px}
+</style>
+</head>
+<body>
+<div id="panel">
+  <h1>Click anywhere to set a centre</h1>
+
+  <div class="hint">Click on the map to drop a red marker. Use the radius slider to show providers within range. Change filters and click again anywhere to move the centre.</div>
+
+  <div class="row">
+    <label for="radius">Radius: <span id="rval">25</span> miles</label>
+    <input id="radius" type="range" min="1" max="100" step="1" value="25">
+  </div>
+
+  <div class="row">
+    <label>Qualifications</label>
+    <div style="display:flex; gap:8px; margin-bottom:6px">
+      <button id="selectAll" class="btn secondary" type="button">Select all</button>
+      <button id="clearAll" class="btn secondary" type="button">Clear</button>
+      <button id="apply" class="btn" type="button">Apply filters</button>
+      <button id="reset" class="btn secondary" type="button">Reset</button>
+    </div>
+    <div id="quals"></div>
+  </div>
+
+  <div class="row">
+    <div class="count"><span id="ncount">0</span> providers shown</div>
+    <div class="small">Data source: <a href="https://docs.google.com/spreadsheets/d/e/2PACX-1vRFkWIdf-buloVB1jWVePxnuNdB6rr8KiWv4X163FTtwckDaSaUJcoeUxg0-SgyuZj1Mh4MoYSayJrG/pub?gid=0&single=true&output=csv" target="_blank" rel="noopener">Google Sheets CSV</a></div>
+    <div id="err" class="small" style="color:#b91c1c; margin-top:6px; display:none"></div>
+  </div>
+
+<div id="disclaimer" style="margin-top:16px; font-size:12px; color:#444; line-height:1.5; max-width:95%; word-wrap:break-word; white-space:normal;">
+  <b>Disclaimer:</b> This map is in development and is not the final version. Data may therefore be incorrect.
+</div>
+
+</div>
+
+<div id="map"></div>
+<div id="stamp" class="stamp">Last updated: —</div>
+<div id="legend" class="stamp" style="bottom:48px; right:12px;"><b>Legend</b><br>🔵 Providers<br>🔴 Clicked centre (with radius ring)</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+<script src="https://unpkg.com/papaparse@5.4.1/papaparse.min.js"></script>
+<script>
+const CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vRFkWIdf-buloVB1jWVePxnuNdB6rr8KiWv4X163FTtwckDaSaUJcoeUxg0-SgyuZj1Mh4MoYSayJrG/pub?gid=0&single=true&output=csv";
+
+const HEADER_MAP = {
+  name:     ['provider name','provider','name','organisation','organization'],
+  qual:     ['qualification name','qualification','t level','t-level','route','pathway'],
+  postcode: ['postcode','post code','zip','postal code'],
+  email:    ['email','e-mail','mail'],
+  tel:      ['telephone','phone','tel','contact number'],
+  website:  ['website','url','link','homepage','home page'],
+  lat:      ['latitude','lat','k','x'],
+  lon:      ['longitude','lon','lng','l','y']
+};
+function normalise(s) { return String(s||'').trim().toLowerCase(); }
+function buildHeaderIndex(headers) {
+  const idx = {};
+  for (const key in HEADER_MAP) {
+    idx[key] = -1;
+    for (let i=0;i<headers.length;i++) {
+      if (HEADER_MAP[key].includes(normalise(headers[i]))) { idx[key]=i; break; }
+    }
+  }
+  if (idx.name===-1 && headers[1]) idx.name = 1;
+  if (idx.qual===-1 && headers[7]) idx.qual = 7;
+  if (idx.postcode===-1 && headers[2]) idx.postcode = 2;
+  if (idx.email===-1 && headers[3]) idx.email = 3;
+  if (idx.tel===-1 && headers[4]) idx.tel = 4;
+  if (idx.website===-1 && headers[5]) idx.website = 5;
+  if (idx.lat===-1 && headers[10]) idx.lat = 10;
+  if (idx.lon===-1 && headers[11]) idx.lon = 11;
+  return idx;
+}
+function val(row, i, headers) { return i>=0 ? (row[headers[i]] ?? '') : ''; }
+function num(v) { const n = Number(v); return Number.isFinite(n) ? n : NaN; }
+
+let ALL_ROWS = []; let HEADERS = []; let IDX = null;
+let currentCentre = null; // {lat, lon}
+
+const map = L.map('map', { preferCanvas:true }).setView([53.8,-2.4], 6);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom:19, attribution:'&copy; OpenStreetMap contributors'}).addTo(map);
+const cluster = L.markerClusterGroup(); map.addLayer(cluster);
+const spokes = L.layerGroup(); map.addLayer(spokes);
+const centreLayer = L.layerGroup(); map.addLayer(centreLayer);
+
+const rSlider = document.getElementById('radius'); const rVal = document.getElementById('rval');
+const selectAllBtn = document.getElementById('selectAll'); const clearAllBtn = document.getElementById('clearAll');
+const applyBtn = document.getElementById('apply'); const resetBtn = document.getElementById('reset');
+const ncount = document.getElementById('ncount'); const stamp = document.getElementById('stamp');
+const err = document.getElementById('err'); const qualsDiv = document.getElementById('quals');
+
+rSlider.addEventListener('input', ()=> { rVal.textContent = rSlider.value; if (currentCentre) renderResults(currentCentre.lat, currentCentre.lon); });
+
+function showError(msg) { err.style.display='block'; err.textContent = msg; }
+function clearError() { err.style.display='none'; err.textContent=''; }
+
+function setStamp() { stamp.textContent = 'Last updated: ' + new Date().toLocaleString(); }
+
+function buildQualUI(uniques) {
+  qualsDiv.innerHTML='';
+  uniques.sort((a,b)=>(a||'').localeCompare(b||''));
+  for (const q of uniques) {
+    const wrap = document.createElement('label'); wrap.className='pill';
+    wrap.innerHTML = `<input type="checkbox" value="${q}" checked> ${q || '(Blank)'}`;
+    qualsDiv.appendChild(wrap);
+  }
+}
+function selectedQualifications() {
+  return new Set(Array.from(qualsDiv.querySelectorAll('input[type="checkbox"]'))
+    .filter(cb=>cb.checked).map(cb=>cb.value));
+}
+selectAllBtn.onclick = () => { qualsDiv.querySelectorAll('input[type="checkbox"]').forEach(cb => cb.checked = true); if (currentCentre) renderResults(currentCentre.lat, currentCentre.lon); };
+clearAllBtn.onclick = () => { qualsDiv.querySelectorAll('input[type="checkbox"]').forEach(cb => cb.checked = false); if (currentCentre) renderResults(currentCentre.lat, currentCentre.lon); };
+applyBtn.onclick = () => { if (currentCentre) renderResults(currentCentre.lat, currentCentre.lon); };
+resetBtn.onclick = ()=>{ currentCentre=null; ncount.textContent='0'; clearLayers(); setStamp(); };
+
+function buildPopup(row) {
+  const name = val(row, IDX.name, HEADERS);
+  const qual = val(row, IDX.qual, HEADERS);
+  const pc   = val(row, IDX.postcode, HEADERS);
+  const email= val(row, IDX.email, HEADERS);
+  const tel  = val(row, IDX.tel, HEADERS);
+  let url    = val(row, IDX.website, HEADERS);
+  if (url && !/^https?:\/\//i.test(url)) url = 'https://' + url;
+
+  let h = '';
+  if (name) h += `<div><b>${name}</b></div>`;
+  if (qual) h += `<div>${qual}</div>`;
+  const kv = [];
+  if (pc)   kv.push(['Postcode', pc]);
+  if (email)kv.push(['Email', `<a href="mailto:${email}">${email}</a>`]);
+  if (tel)  kv.push(['Telephone', `${tel}`]);
+  if (url)  kv.push(['Website', `<a href="${url}" target="_blank" rel="noopener">${url}</a>`]);
+  if (kv.length) {
+    let tbl = '<table class="popup-table">';
+    for (const [k,v] of kv) tbl += `<tr><td class="key">${k}</td><td>${v}</td></tr>`;
+    tbl += '</table>'; h += tbl;
+  }
+  return h || '<i>No details</i>';
+}
+
+function metersToDegrees(latDeg, rMeters, angleRad) {
+  const latRad = latDeg * Math.PI / 180;
+  const dLat = (rMeters / 111320) * Math.sin(angleRad);
+  const dLon = (rMeters / (111320 * Math.cos(latRad))) * Math.cos(angleRad);
+  return [dLat, dLon];
+}
+
+function clearLayers() { cluster.clearLayers(); spokes.clearLayers(); centreLayer.clearLayers(); }
+
+function haversineMiles(lat1, lon1, lat2, lon2) {
+  const toRad = d => d*Math.PI/180;
+  const R = 3958.7613;
+  const dLat = toRad(lat2-lat1), dLon = toRad(lon2-lon1);
+  const a = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLon/2)**2;
+  const c = 2*Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+  return R*c;
+}
+
+function groupByLocation(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const la = num(val(row, IDX.lat, HEADERS));
+    const lo = num(val(row, IDX.lon, HEADERS));
+    if (!Number.isFinite(la) || !Number.isFinite(lo)) continue;
+    const key = la.toFixed(6)+','+lo.toFixed(6);
+    if (!groups.has(key)) groups.set(key, { centre:[la,lo], rows:[] });
+    groups.get(key).rows.push(row);
+  }
+  return groups;
+}
+
+function renderResults(centerLat, centerLon) {
+  clearLayers();
+  const radiusMiles = Number(rSlider.value || 25);
+  const selected = selectedQualifications();
+  const matches = [];
+
+  for (const row of ALL_ROWS) {
+    const la = num(val(row, IDX.lat, HEADERS));
+    const lo = num(val(row, IDX.lon, HEADERS));
+    if (!Number.isFinite(la) || !Number.isFinite(lo)) continue;
+
+    const q = val(row, IDX.qual, HEADERS);
+    if (selected.size && !selected.has(q)) continue;
+
+    const d = haversineMiles(centerLat, centerLon, la, lo);
+    if (d <= radiusMiles) matches.push(row);
+  }
+
+  // Draw centre + ring
+  const ring = L.circle([centerLat, centerLon], { radius: radiusMiles * 1609.344, color:'#dc2626', fill:false });
+  const userCentre = L.circleMarker([centerLat, centerLon], { radius: 8, color: '#dc2626', weight: 2, fillColor: '#dc2626', fillOpacity: 0.9 })
+    .bindPopup('<b>Clicked centre</b><br>(' + centerLat.toFixed(4) + ', ' + centerLon.toFixed(4) + ')');
+  centreLayer.addLayer(userCentre);
+  centreLayer.addLayer(ring);
+
+  // Group and draw providers (fan-out overlaps with spokes)
+  const groups = groupByLocation(matches);
+  const bounds = L.latLngBounds();
+  let added = 0;
+
+  groups.forEach(g => {
+    const cLat = g.centre[0], cLon = g.centre[1];
+    if (g.rows.length === 1) {
+      const r = g.rows[0];
+      const m = L.marker([cLat, cLon]).bindPopup(buildPopup(r));
+      cluster.addLayer(m); bounds.extend([cLat, cLon]); added++;
+    } else {
+      const n = g.rows.length;
+      const base = 18, maxR = 35; // metres
+      const radiusM = Math.min(maxR, base + n * 2.2);
+      for (let i=0;i<n;i++) {
+        const ang = (2*Math.PI*i)/n;
+        const [dLat, dLon] = metersToDegrees(cLat, radiusM, ang);
+        const lat = cLat + dLat, lon = cLon + dLon;
+        const r = g.rows[i];
+        const m = L.marker([lat, lon]).bindPopup(buildPopup(r));
+        cluster.addLayer(m);
+        spokes.addLayer(L.polyline([[lat, lon],[cLat, cLon]], {weight:1, opacity:.6}));
+        bounds.extend([lat, lon]); added++;
+      }
+    }
+  });
+
+  if (added>0) map.fitBounds(bounds.pad(0.12)); else map.setView([centerLat, centerLon], 11);
+  ncount.textContent = String(added);
+  setStamp();
+}
+
+// Click to set centre
+map.on('click', (e) => {
+  currentCentre = { lat: e.latlng.lat, lon: e.latlng.lng };
+  renderResults(currentCentre.lat, currentCentre.lon);
+});
+
+async function loadCSV() {
+  clearError();
+  try {
+    const url = CSV_URL + (CSV_URL.includes('?') ? '&' : '?') + '_cb=' + Date.now();
+    const res = await fetch(url, { cache:'no-store' });
+    if (!res.ok) throw new Error('CSV HTTP '+res.status);
+    const text = await res.text();
+    const parsed = Papa.parse(text, { header:true, dynamicTyping:false, skipEmptyLines:'greedy' });
+    HEADERS = parsed.meta && parsed.meta.fields ? parsed.meta.fields : (parsed.data.length ? Object.keys(parsed.data[0]) : []);
+    if (!HEADERS.length) throw new Error('CSV has no headers or is empty.');
+    IDX = buildHeaderIndex(HEADERS);
+    const req = ['name','qual','lat','lon'];
+    const missing = req.filter(k => IDX[k] === -1);
+    if (missing.length) throw new Error('Missing required columns: '+missing.join(', '));
+
+    ALL_ROWS = parsed.data || [];
+
+    const qset = new Set();
+    for (const r of ALL_ROWS) qset.add(String(val(r, IDX.qual, HEADERS)));
+    buildQualUI(Array.from(qset));
+  } catch (e) {
+    console.error(e);
+    showError('Failed to load CSV or build UI. Open this page via HTTPS and ensure the sheet is published to web.');
+  }
+}
+
+loadCSV();
+</script>
+</body>
+</html>
